@@ -794,6 +794,80 @@ const URL_ = process.env.SITE || 'file://' + path.resolve(__dirname, '..', 'inde
     ok(await p3.evaluate(() => localStorage.getItem('scribble.v1.lessons')) === before, 'exporting a course changes no saved lesson');
     await ctx3.close(); }
 
+  // ---- Typing habits: "- " lines become sub-points; no 00:00 times when the clock was never used ----
+  { const ctx4 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, acceptDownloads: true });
+    const now = Date.now();
+    const seed = [
+      { id: 'nc', title: 'No clock lesson', course: 'HIST 1', createdAt: now, updatedAt: now, notes: [{ id: 'k1', tag: 'q', text: 'Why did the war start?', t: 0, level: 0 }, { id: 'k2', tag: 'rewatch', text: 'Missed something here', t: 0, level: 0 }, { id: 'k3', tag: 'key', text: 'Trade routes mattered', t: 0, level: 0 }] },
+      { id: 'wc', title: 'Timed lesson', course: 'HIST 1', createdAt: now - 1000, updatedAt: now - 1000, elapsed: 600, notes: [{ id: 'w1', tag: 'q', text: 'Who won?', t: 75, level: 0 }, { id: 'w2', tag: 'key', text: 'Treaty signed', t: 90, level: 0 }] }
+    ];
+    await ctx4.addInitScript(s => { if (!localStorage.getItem('scribble.v1.lessons')) localStorage.setItem('scribble.v1.lessons', JSON.stringify(s)); }, seed);
+    const p4 = await ctx4.newPage(); const e4 = []; p4.on('pageerror', e => e4.push(e.message));
+    await p4.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
+    await p4.goto(URL_); await p4.waitForSelector('.home');
+    const of4 = () => p4.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    const saved4 = id => p4.evaluate(id => JSON.parse(localStorage.getItem('scribble.v1.lessons')).find(l => l.id === id), id);
+    // Logic: exports and cards leave out 00:00 only for lessons without the clock.
+    const L = await p4.evaluate(() => { const S = window.SCRIBBLE, ls = JSON.parse(localStorage.getItem('scribble.v1.lessons')).map(S.normalize), a = ls.find(l => l.id === 'nc'), b = ls.find(l => l.id === 'wc');
+      return { mdA: S.toMarkdown(a), mdB: S.toMarkdown(b), tsA: S.exportModel(a).filter(x => 'ts' in x).map(x => x.ts), tsB: S.exportModel(b).filter(x => 'ts' in x).map(x => x.ts), rwA: S.exportModel(a).find(x => x.k === 'bullets')?.items, deckA: S.buildDeck(a).find(c => c.src === 'Your question')?.back, deckB: S.buildDeck(b).find(c => c.src === 'Your question')?.back }; });
+    ok(!/00:00/.test(L.mdA) && /^- Trade routes mattered/m.test(L.mdA), 'plain text export of a clockless lesson has no 00:00 times');
+    ok(/- \[01:15\] Who won\?/.test(L.mdB), 'plain text export keeps real times');
+    ok(L.tsA.length && L.tsA.every(t => t === '') && L.tsB.every(t => /^\d\d:\d\d$/.test(t)), 'PDF/Word blocks: no times without the clock, real times with it');
+    ok(Array.isArray(L.rwA) && L.rwA[0] === 'Missed something here', 'rewatch list in the export has no 00:00');
+    ok(L.deckA === 'Answer from memory, then check your notes.' && /check the video at 01:15/.test(L.deckB), 'Quiz me card says "check your notes" without the clock');
+    const files = await p4.evaluate(() => { const S = window.SCRIBBLE, a = S.normalize(JSON.parse(localStorage.getItem('scribble.v1.lessons')).find(l => l.id === 'nc')); const d = Array.from(S.makeDOCX(a)), p = Array.from(S.makePDF(a)); return { pdf: String.fromCharCode(...p.slice(0, 5)), pdfText: String.fromCharCode(...p), docLen: d.length }; });
+    ok(files.pdf === '%PDF-' && !/00:00/.test(files.pdfText) && files.docLen > 1000, 'PDF and Word export build without 00:00 times');
+    // Screen: no 00:00 in the note lists of a clockless lesson.
+    await p4.locator('.lesson', { hasText: 'No clock lesson' }).click(); await p4.waitForSelector('.tabs');
+    await p4.click('[data-tab=capture]');
+    ok(await p4.evaluate(() => [...document.querySelectorAll('#recent .note .ts')].every(s => s.textContent === '')), 'Take notes: no 00:00 beside notes without the clock');
+    ok(/sub-point/.test(await p4.innerText('.comp-foot')), 'shortcut hint mentions sub-points');
+    for (const x of ['- first sub-point', '• bullet sub-point', '-5 degrees is cold', '- ? why trade', '– en dash point']) { await p4.fill('#draft', x); await p4.press('#draft', 'Enter'); }
+    let s4 = await saved4('nc'); const byText = t => s4.notes.find(n => n.text === t);
+    ok(byText('first sub-point')?.level === 1 && byText('bullet sub-point')?.level === 1 && byText('en dash point')?.level === 1, '"- ", "• " and "– " lines become sub-points with the mark removed');
+    ok(byText('-5 degrees is cold')?.level === 0, 'a minus sign with no space after it stays a normal note');
+    ok(byText('why trade')?.tag === 'q' && byText('why trade')?.level === 1, '"- ? text" is a sub-point question');
+    ok(s4.notes.every(n => n.t === 0), 'clockless lesson still has no times');
+    await p4.fill('#draft', '? What caused it'); await p4.press('#draft', 'Enter');
+    await p4.fill('#draft', '- high taxes'); await p4.press('#draft', 'Enter');
+    ok(await p4.evaluate(() => { const S = window.SCRIBBLE, a = S.normalize(JSON.parse(localStorage.getItem('scribble.v1.lessons')).find(l => l.id === 'nc')); return S.buildDeck(a).find(c => c.front === 'What caused it')?.back; }) === 'high taxes', 'a question followed by a "- " line gives a Quiz me card with that answer');
+    await p4.fill('#draft', '# Causes'); await p4.press('#draft', 'Enter');
+    await p4.fill('#draft', 'Main point'); await p4.press('#draft', 'Enter');
+    await p4.fill('#draft', '- detail under it'); await p4.press('#draft', 'Enter');
+    await p4.fill('#draft', '# - Not a sub-point'); await p4.press('#draft', 'Enter');
+    s4 = await saved4('nc');
+    ok(byText('Main point')?.level === 1 && byText('detail under it')?.level === 2, 'under a section, a dash line goes one step in from normal notes');
+    ok(s4.notes.find(n => n.tag === 'section' && n.text === 'Not a sub-point')?.level === 0, 'a section is never indented');
+    ok(await p4.locator('#recent .note[data-level="2"]', { hasText: 'detail under it' }).count() === 1, 'the sub-point shows indented');
+    ok(!(await of4()), 'Take notes with sub-points: no sideways scrolling');
+    await p4.screenshot({ path: OUT + '/subpoints-capture.png' });
+    // Organize: no times; editing a note to start with "- " indents it.
+    await p4.click('[data-tab=organize]');
+    ok(await p4.evaluate(() => [...document.querySelectorAll('#orgList .note .ts')].every(s => s.textContent === '')), 'Organize: no 00:00 beside notes without the clock');
+    await p4.locator('#orgList .note', { hasText: 'Trade routes mattered' }).click();
+    await p4.click('[data-act=edit]'); await p4.fill('#editText', '- Trade routes mattered'); await p4.click('[data-act=editSave]');
+    s4 = await saved4('nc');
+    ok(byText('Trade routes mattered')?.level === 1 && byText('Trade routes mattered')?.tag === 'key', 'editing a note to start with "- " makes it a sub-point (one step in, above the first section)');
+    await p4.screenshot({ path: OUT + '/subpoints-organize.png' });
+    await p4.emulateMedia({ colorScheme: 'dark' });
+    await p4.screenshot({ path: OUT + '/subpoints-organize-dark.png' });
+    ok(!(await of4()), 'Organize with sub-points in dark mode: no sideways scrolling');
+    await p4.emulateMedia({ colorScheme: 'light' });
+    // Summary: key points and rewatch list without times.
+    await p4.click('[data-tab=summary]');
+    ok(!/00:00/.test(await p4.innerText('main')), 'Summary shows no 00:00 times without the clock');
+    // Missed that: toast without a time.
+    await p4.click('[data-tab=capture]'); await p4.click('[data-act=missed]');
+    ok(/^Marked to rewatch/.test(await p4.innerText('.toast')), '"Missed that" toast has no 00:00 without the clock');
+    // A lesson with the clock still shows its times.
+    await p4.click('[data-act=home]'); await p4.locator('.lesson', { hasText: 'Timed lesson' }).click(); await p4.waitForSelector('.tabs');
+    await p4.click('[data-tab=organize]');
+    ok(await p4.locator('#orgList .note .ts', { hasText: '01:15' }).count() === 1, 'a lesson with the clock keeps its times');
+    const other = await saved4('wc');
+    ok(other.notes.length === 2 && other.notes.every(n => n.level === 0), 'the other lesson is unchanged');
+    ok(e4.length === 0, 'typing habits: no page errors: ' + e4.join(' | '));
+    await ctx4.close(); }
+
   ok(errors.length === 0, 'no page errors: ' + errors.join(' | '));
   await browser.close();
   console.log(`browser: ${pass} passed, ${fail} failed`);

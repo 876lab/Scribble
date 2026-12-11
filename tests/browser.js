@@ -868,6 +868,67 @@ const URL_ = process.env.SITE || 'file://' + path.resolve(__dirname, '..', 'inde
     ok(e4.length === 0, 'typing habits: no page errors: ' + e4.join(' | '));
     await ctx4.close(); }
 
+  // ---- Offline use (website version): sw.js keeps a copy of the app; the claude.ai build never registers it ----
+  if (process.env.SITE) {
+    const r = await page.request.get(new URL('sw.js', URL_).href); ok(r.ok() && /scribble-v\d/.test(await r.text()), 'live sw.js reachable');
+  } else {
+    const http = require('http'), ROOT = path.resolve(__dirname, '..');
+    const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4' };
+    let hits = 0;
+    const server = http.createServer((req, res) => {
+      hits++;
+      let f = decodeURIComponent(new URL(req.url, 'http://x').pathname); if (f.endsWith('/')) f += 'index.html';
+      const file = path.join(ROOT, f);
+      if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' }); fs.createReadStream(file).pipe(res);
+    });
+    const sockets = new Set(); server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}/`;
+    const ctx5 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    const p5 = await ctx5.newPage(); const e5 = [];
+    await p5.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
+    p5.on('pageerror', e => e5.push(e.message));
+    await p5.goto(base); await p5.waitForSelector('.home');
+    const ready = await p5.evaluate(async () => { const reg = await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 10000))]); return !!reg && /sw\.js$/.test(reg.active?.scriptURL || ''); });
+    ok(ready, 'website version registers sw.js');
+    const cached = await p5.evaluate(async () => { const c = await caches.open('scribble-v1'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+    ok(['/', '/manifest.webmanifest', '/icons/apple-touch-icon.png', '/icons/icon-192.png', '/media/walkthrough-poster.jpg'].every(p => cached.includes(p)), 'the app, manifest, icons and poster are kept for offline: ' + cached.join(' '));
+    ok(!cached.some(p => /\.mp4$/.test(p)), 'the walkthrough video is not kept (too big)');
+    await p5.reload(); await p5.waitForSelector('.home');
+    ok(await p5.evaluate(() => !!navigator.serviceWorker.controller), 'sw.js controls the page after a reload');
+    await p5.click('text=Open an example lesson'); await p5.waitForSelector('.tabs'); await p5.click('[data-act=home]'); await p5.waitForSelector('.home');
+    const before = await p5.evaluate(() => localStorage.getItem('scribble.v1.lessons'));
+    // Go offline: stop the server and also tell the browser it's offline.
+    server.close(); for (const s of sockets) s.destroy(); await ctx5.setOffline(true);
+    const hitsOffline = hits;
+    await p5.reload(); await p5.waitForSelector('.home', { timeout: 15000 }).catch(() => {});
+    ok(await p5.isVisible('.home'), 'opens offline after one visit');
+    ok(await p5.locator('.lesson').count() >= 1, 'saved lessons show offline');
+    ok(hits === hitsOffline, 'nothing reached the server while offline');
+    ok((await p5.evaluate(() => localStorage.getItem('scribble.v1.lessons'))) === before, 'going offline changes no saved lesson');
+    await p5.locator('.lesson').first().click(); await p5.waitForSelector('.tabs');
+    await p5.click('[data-tab=capture]'); await p5.fill('#draft', 'Written with no internet'); await p5.press('#draft', 'Enter');
+    ok(/Written with no internet/.test(await p5.evaluate(() => localStorage.getItem('scribble.v1.lessons'))), 'a note typed offline is saved on the device');
+    await p5.click('[data-act=home]'); await p5.waitForSelector('.home');
+    await p5.evaluate(() => { const d = document.getElementById('howCard'); if (d) d.open = true; });
+    ok(await p5.isVisible('#offlineNote'), 'How Scribble works says it opens without internet');
+    for (const scheme of ['light', 'dark']) { await p5.emulateMedia({ colorScheme: scheme }); ok(!(await p5.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)), 'offline home: no sideways scrolling (' + scheme + ')'); }
+    await p5.locator('#offlineNote').scrollIntoViewIfNeeded(); await p5.screenshot({ path: OUT + '/offline-home.png' });
+    ok(e5.length === 0, 'offline: no page errors: ' + e5.join(' | '));
+    await ctx5.close();
+    // The claude.ai build (no manifest link) never registers a service worker and shows no offline line.
+    const server2 = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<!doctype html><meta charset="utf-8"><body>' + fs.readFileSync(path.join(ROOT, 'dist', 'artifact.html'), 'utf8') + '</body>'); });
+    await new Promise(r => server2.listen(0, '127.0.0.1', r));
+    const ctx6 = await browser.newContext({ viewport: { width: 390, height: 844 } }); const p6 = await ctx6.newPage();
+    await p6.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
+    await p6.goto(`http://127.0.0.1:${server2.address().port}/`); await p6.waitForSelector('.home'); await p6.waitForTimeout(500);
+    ok((await p6.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)) === 0, 'claude.ai build registers no service worker');
+    await p6.click('text=Open an example lesson').catch(() => {}); await p6.click('[data-act=home]').catch(() => {});
+    ok((await p6.locator('#offlineNote').count()) === 0, 'claude.ai build shows no offline line');
+    await ctx6.close(); server2.close();
+  }
+
   ok(errors.length === 0, 'no page errors: ' + errors.join(' | '));
   await browser.close();
   console.log(`browser: ${pass} passed, ${fail} failed`);

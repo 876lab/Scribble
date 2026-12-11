@@ -483,6 +483,12 @@ const CHIP_ORDER = ["key", "def", "ex", "q", "test", "section"];
 
 /* What's new: newest first. Each run adds one entry at the top (id = date + short slug). */
 const CHANGES = [
+  { id: "2026-12-11-offline", d: "2026-12-11", t: "Scribble opens without internet", b: [
+    "The website version now keeps a copy of itself on your device, so it opens even when the internet is down, from your Home Screen icon or the usual address.",
+    "Open it once with a connection first. After that, new versions still arrive whenever you're online.",
+    "Your notes were already saved on the device; this only makes the app itself open offline. The walkthrough video still needs internet.",
+    "Nothing changes in the claude.ai version, which needs your Claude account online anyway."
+  ] },
   { id: "2026-12-04-subpoints", d: "2026-12-04", t: "Dash lines become sub-points", b: [
     "Start a note with “- ” (or “• ”) and it's saved as a sub-point under the note above, without the dash.",
     "A question followed by “- answer” lines now gives Quiz me a card with that answer.",
@@ -997,7 +1003,7 @@ function howHTML(ls, open) {
       <li><p><b>Pause when the reminder shows.</b>Stop the video and write the main point in one line. Don't type while it's talking.</p></li>
       <li><p><b>Lost the thread? Tap “Missed that”.</b>It marks the time to rewatch so you can keep going instead of falling behind.</p></li>
       <li><p><b>Before the test, test yourself.</b>In Quiz me, do the 2-minute brain dump: write everything you remember, then check it against your notes.</p></li>
-    </ol></section>${open ? "" : (ls.some(l => l.example) ? "" : `<div class="row-wrap"><button class="btn" data-act="example">Open an example lesson</button></div>`)}`;
+    </ol>${offlineCapable() ? `<p class="muted" id="offlineNote" style="margin:10px 0 0">Works without internet: once you've opened Scribble with a connection, it opens offline too (from your Home Screen icon or this address). The video above needs internet.</p>` : ""}</section>${open ? "" : (ls.some(l => l.example) ? "" : `<div class="row-wrap"><button class="btn" data-act="example">Open an example lesson</button></div>`)}`;
 }
 
 function libraryHTML() {
@@ -2355,6 +2361,17 @@ document.addEventListener("focusout", e => {
 });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.clock.running) { try { navigator.wakeLock?.request("screen").then(w => S.wake = w).catch(() => {}); } catch {} } });
 
+/* Offline use, website version only: index.html (built by scripts/build.py) links the app manifest; the claude.ai
+   version doesn't, so it never registers sw.js. Lessons stay in localStorage; sw.js only keeps a copy of the app. */
+function offlineCapable() {
+  return "serviceWorker" in navigator && !!document.querySelector('link[rel="manifest"]') && /^https?:$/.test(location.protocol) && window.isSecureContext;
+}
+function registerOffline() {
+  if (!offlineCapable()) return;
+  const go = () => navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (document.readyState === "complete") go(); else window.addEventListener("load", go, { once: true });
+}
+
 /* Read-only hook for the automated checks in tests/. */
 window.SCRIBBLE = Object.freeze({ CHANGES, flashCards, ankiCSV, quizletText, hasNumbers, notesNumbers, cleanTable, cleanChart, lessonMap, QUIET_SECS, tableCells, noteTable, tableRun, makeBackup, readBackup, planRestore, moveMany, canMoveMany, dateGroup, nextStep, lessonSteps, searchTerms, matchesAll, hl, searchLessons, sectionGroups, buildDeck, normalize, toMarkdown, glossary, exportModel, courseModel, courseLessons, courseDoc, courseFold, makePDF, makeDOCX, toWin, crc32 });
 
@@ -2362,6 +2379,7 @@ window.SCRIBBLE = Object.freeze({ CHANGES, flashCards, ankiCSV, quizletText, has
 loadLocal();
 render();
 initCaps();
+registerOffline();
 })();
 </script>
 </body>
